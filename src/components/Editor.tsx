@@ -4,21 +4,26 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { countWords } from "../lib/utils.ts";
 import ProgressBar from "./ProgressBar.tsx";
 
+const WORD_TARGET = 750;
+
 export default function Editor({
   initialContent,
   initialWordCount,
-  onComplete,
+  onSubmit,
 }: {
   initialContent: string;
   initialWordCount: number;
-  onComplete: (wordCount: number) => void;
+  onSubmit: (wordCount: number) => void;
 }) {
   const [content, setContent] = useState(initialContent);
   const [wordCount, setWordCount] = useState(initialWordCount);
   const save = useMutation(api.entries.save);
+  const submitMutation = useMutation(api.entries.submit);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasInitialized = useRef(false);
+
+  const isComplete = wordCount >= WORD_TARGET;
 
   // Sync initial content only on first mount
   useEffect(() => {
@@ -49,13 +54,10 @@ export default function Editor({
         clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = setTimeout(async () => {
-        const result = await save({ content: text });
-        if (result.isComplete) {
-          onComplete(result.wordCount);
-        }
+        await save({ content: text });
       }, 1000);
     },
-    [save, onComplete],
+    [save],
   );
 
   // Clean up timer on unmount
@@ -75,9 +77,19 @@ export default function Editor({
     debouncedSave(newContent);
   }
 
+  async function handleSubmit() {
+    // Flush any pending save first
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      await save({ content });
+    }
+    const result = await submitMutation();
+    onSubmit(result.wordCount);
+  }
+
   return (
     <div className="space-y-6">
-      <ProgressBar wordCount={wordCount} isComplete={false} />
+      <ProgressBar wordCount={wordCount} isComplete={isComplete} />
       <textarea
         ref={textareaRef}
         value={content}
@@ -86,6 +98,20 @@ export default function Editor({
         className="w-full min-h-[60vh] p-0 text-lg leading-relaxed text-warm-800
                    placeholder-warm-300 bg-transparent border-none outline-none resize-none"
       />
+      {isComplete && (
+        <div className="text-center pt-4">
+          <button
+            onClick={handleSubmit}
+            className="px-8 py-3 bg-warm-700 text-white font-serif text-lg rounded-md
+                       hover:bg-warm-800 transition-colors"
+          >
+            Done
+          </button>
+          <p className="text-warm-400 text-sm mt-2">
+            Your writing will be permanently deleted.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

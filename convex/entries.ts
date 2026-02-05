@@ -27,17 +27,18 @@ export const getToday = query({
       .unique();
 
     if (entry === null) {
-      return { content: "", wordCount: 0, isComplete: false };
+      return { content: "", wordCount: 0, isComplete: false, isSubmitted: false };
     }
 
-    if (entry.isComplete) {
-      return { wordCount: entry.wordCount, isComplete: true };
+    if (entry.isSubmitted) {
+      return { wordCount: entry.wordCount, isComplete: true, isSubmitted: true };
     }
 
     return {
       content: entry.content ?? "",
       wordCount: entry.wordCount,
-      isComplete: false,
+      isComplete: entry.isComplete,
+      isSubmitted: false,
     };
   },
 });
@@ -54,8 +55,8 @@ export const save = mutation({
       .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", today))
       .unique();
 
-    if (existing?.isComplete) {
-      return { isComplete: true, wordCount: existing.wordCount };
+    if (existing?.isSubmitted) {
+      return { isComplete: true, isSubmitted: true, wordCount: existing.wordCount };
     }
 
     const wordCount = countWords(content);
@@ -64,7 +65,7 @@ export const save = mutation({
 
     if (existing) {
       await ctx.db.patch(existing._id, {
-        content: isComplete ? undefined : content,
+        content,
         wordCount,
         isComplete,
         updatedAt: now,
@@ -73,15 +74,66 @@ export const save = mutation({
       await ctx.db.insert("entries", {
         userId,
         date: today,
-        content: isComplete ? undefined : content,
+        content,
         wordCount,
         isComplete,
+        isSubmitted: false,
         createdAt: now,
         updatedAt: now,
       });
     }
 
-    return { isComplete, wordCount };
+    return { isComplete, isSubmitted: false, wordCount };
+  },
+});
+
+export const submit = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (userId === null) throw new Error("Not authenticated");
+
+    const today = todayDateString();
+    const entry = await ctx.db
+      .query("entries")
+      .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", today))
+      .unique();
+
+    if (!entry) throw new Error("No entry for today");
+    if (!entry.isComplete) throw new Error("Entry not complete (need 750+ words)");
+    if (entry.isSubmitted) return { isSubmitted: true, wordCount: entry.wordCount };
+
+    await ctx.db.patch(entry._id, {
+      content: undefined,
+      isSubmitted: true,
+      updatedAt: Date.now(),
+    });
+
+    return { isSubmitted: true, wordCount: entry.wordCount };
+  },
+});
+
+export const cleanupStale = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (userId === null) return;
+
+    const today = todayDateString();
+    const entries = await ctx.db
+      .query("entries")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+
+    for (const entry of entries) {
+      if (entry.date < today && entry.content !== undefined) {
+        await ctx.db.patch(entry._id, {
+          content: undefined,
+          isSubmitted: true,
+          updatedAt: Date.now(),
+        });
+      }
+    }
   },
 });
 

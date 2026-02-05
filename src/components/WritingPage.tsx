@@ -1,12 +1,21 @@
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api.js";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor.tsx";
 import ProgressBar from "./ProgressBar.tsx";
 
 export default function WritingPage() {
   const today = useQuery(api.entries.getToday);
-  const [completedWordCount, setCompletedWordCount] = useState<number | null>(null);
+  const cleanupStale = useMutation(api.entries.cleanupStale);
+  const hasCleanedUp = useRef(false);
+  const [submittedWordCount, setSubmittedWordCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!hasCleanedUp.current) {
+      hasCleanedUp.current = true;
+      cleanupStale();
+    }
+  }, [cleanupStale]);
 
   if (today === undefined || today === null) {
     return (
@@ -16,10 +25,10 @@ export default function WritingPage() {
     );
   }
 
-  const isComplete = completedWordCount !== null || today.isComplete;
-  const finalWordCount = completedWordCount ?? (today.isComplete ? today.wordCount : 0);
+  const isSubmitted = submittedWordCount !== null || today.isSubmitted;
+  const finalWordCount = submittedWordCount ?? (today.isSubmitted ? today.wordCount : 0);
 
-  if (isComplete) {
+  if (isSubmitted) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-16 text-center">
         <div className="space-y-6">
@@ -45,7 +54,7 @@ export default function WritingPage() {
       <Editor
         initialContent={"content" in today ? (today.content ?? "") : ""}
         initialWordCount={today.wordCount ?? 0}
-        onComplete={(wc) => setCompletedWordCount(wc)}
+        onSubmit={(wc) => setSubmittedWordCount(wc)}
       />
     </div>
   );

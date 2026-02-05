@@ -10,6 +10,7 @@ const schema = defineSchema({
     content: v.optional(v.string()),
     wordCount: v.number(),
     isComplete: v.boolean(),
+    isSubmitted: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
