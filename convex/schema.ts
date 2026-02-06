@@ -16,6 +16,14 @@ const schema = defineSchema({
   })
     .index("by_user_date", ["userId", "date"])
     .index("by_user", ["userId"]),
+  userStats: defineTable({
+    userId: v.id("users"),
+    currentStreak: v.number(),
+    longestStreak: v.number(),
+    totalCompleted: v.number(),
+    totalWords: v.number(),
+    lastCompletedDate: v.optional(v.string()),
+  }).index("by_user", ["userId"]),
 });
 
 export default schema;

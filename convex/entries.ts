@@ -14,6 +14,12 @@ function todayDateString(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function yesterdayDateString(today: string): string {
+  const d = new Date(today + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
 export const getToday = query({
   args: {},
   handler: async (ctx) => {
@@ -63,6 +69,9 @@ export const save = mutation({
     const isComplete = wordCount >= WORD_TARGET;
     const now = Date.now();
 
+    const oldWordCount = existing?.wordCount ?? 0;
+    const wasComplete = existing?.isComplete ?? false;
+
     if (existing) {
       await ctx.db.patch(existing._id, {
         content,
@@ -80,6 +89,56 @@ export const save = mutation({
         isSubmitted: false,
         createdAt: now,
         updatedAt: now,
+      });
+    }
+
+    // Maintain userStats
+    const statsDoc = await ctx.db
+      .query("userStats")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+
+    const wordDelta = wordCount - oldWordCount;
+
+    if (statsDoc) {
+      const updates: {
+        totalWords: number;
+        totalCompleted?: number;
+        currentStreak?: number;
+        longestStreak?: number;
+        lastCompletedDate?: string;
+      } = {
+        totalWords: statsDoc.totalWords + wordDelta,
+      };
+
+      if (!wasComplete && isComplete) {
+        updates.totalCompleted = statsDoc.totalCompleted + 1;
+
+        const yesterday = yesterdayDateString(today);
+        if (statsDoc.lastCompletedDate === today) {
+          // Already counted today, no streak change
+        } else if (statsDoc.lastCompletedDate === yesterday) {
+          updates.currentStreak = statsDoc.currentStreak + 1;
+        } else {
+          updates.currentStreak = 1;
+        }
+
+        const newStreak = updates.currentStreak ?? statsDoc.currentStreak;
+        updates.longestStreak = Math.max(statsDoc.longestStreak, newStreak);
+        updates.lastCompletedDate = today;
+      }
+
+      await ctx.db.patch(statsDoc._id, updates);
+    } else {
+      // First save ever — create stats doc
+      const currentStreak = isComplete ? 1 : 0;
+      await ctx.db.insert("userStats", {
+        userId,
+        totalWords: wordCount,
+        totalCompleted: isComplete ? 1 : 0,
+        currentStreak,
+        longestStreak: currentStreak,
+        lastCompletedDate: isComplete ? today : undefined,
       });
     }
 
@@ -122,11 +181,11 @@ export const cleanupStale = mutation({
     const today = todayDateString();
     const entries = await ctx.db
       .query("entries")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_user_date", (q) => q.eq("userId", userId).lt("date", today))
       .collect();
 
     for (const entry of entries) {
-      if (entry.date < today && entry.content !== undefined) {
+      if (entry.content !== undefined) {
         await ctx.db.patch(entry._id, {
           content: undefined,
           isSubmitted: true,
@@ -143,46 +202,49 @@ export const getStats = query({
     const userId = await getAuthUserId(ctx);
     if (userId === null) return null;
 
-    const entries = await ctx.db
-      .query("entries")
+    const today = todayDateString();
+
+    // Read pre-computed stats (1 read)
+    const statsDoc = await ctx.db
+      .query("userStats")
       .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+
+    let currentStreak = 0;
+    let longestStreak = 0;
+    let totalCompleted = 0;
+    let totalWords = 0;
+
+    if (statsDoc) {
+      longestStreak = statsDoc.longestStreak;
+      totalCompleted = statsDoc.totalCompleted;
+      totalWords = statsDoc.totalWords;
+
+      // Adjust currentStreak for display
+      const yesterday = yesterdayDateString(today);
+      if (
+        statsDoc.lastCompletedDate === today ||
+        statsDoc.lastCompletedDate === yesterday
+      ) {
+        currentStreak = statsDoc.currentStreak;
+      } else {
+        currentStreak = 0;
+      }
+    }
+
+    // Fetch last 60 days for calendar (~60 reads)
+    const now = new Date();
+    now.setUTCDate(now.getUTCDate() - 60);
+    const sixtyDaysAgo = now.toISOString().slice(0, 10);
+
+    const recentEntries = await ctx.db
+      .query("entries")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", userId).gte("date", sixtyDaysAgo),
+      )
       .collect();
 
-    const completedEntries = entries.filter((e) => e.isComplete);
-    const totalWords = entries.reduce((sum, e) => sum + e.wordCount, 0);
-
-    // Compute current streak: consecutive completed days walking back from today
-    const completedDates = new Set(completedEntries.map((e) => e.date));
-    let currentStreak = 0;
-    const d = new Date();
-    while (true) {
-      const dateStr = d.toISOString().slice(0, 10);
-      if (completedDates.has(dateStr)) {
-        currentStreak++;
-        d.setDate(d.getDate() - 1);
-      } else {
-        break;
-      }
-    }
-
-    // Compute longest streak
-    const sortedDates = [...completedDates].sort();
-    let longestStreak = 0;
-    let streak = 0;
-    for (let i = 0; i < sortedDates.length; i++) {
-      if (i === 0) {
-        streak = 1;
-      } else {
-        const prev = new Date(sortedDates[i - 1]);
-        const curr = new Date(sortedDates[i]);
-        const diffDays = (curr.getTime() - prev.getTime()) / (1000 * 60 * 60 * 24);
-        streak = diffDays === 1 ? streak + 1 : 1;
-      }
-      longestStreak = Math.max(longestStreak, streak);
-    }
-
-    // Return per-entry data (no content)
-    const days = entries.map((e) => ({
+    const days = recentEntries.map((e) => ({
       date: e.date,
       wordCount: e.wordCount,
       isComplete: e.isComplete,
@@ -191,7 +253,7 @@ export const getStats = query({
     return {
       currentStreak,
       longestStreak,
-      totalCompleted: completedEntries.length,
+      totalCompleted,
       totalWords,
       days,
     };
